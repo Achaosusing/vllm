@@ -163,6 +163,9 @@ class Request:
         self.num_external_computed_tokens = 0
 
         self.block_hashes: list[BlockHash] = []
+        # H2O runtime state (updated by scheduler from worker feedback).
+        self.h2o_heavy_hitter_block_ids: list[int] = []
+        self.h2o_block_scores: dict[int, float] = {}
         # Store the block hasher without binding self to avoid creating a
         # reference cycle (Request -> partial -> Request) that prevents
         # immediate garbage collection via reference counting.

@@ -317,13 +317,19 @@ class BlockPool:
                 )
             )
 
-    def get_new_blocks(self, num_blocks: int) -> list[KVCacheBlock]:
+    def get_new_blocks(
+        self,
+        num_blocks: int,
+        protected_block_ids: set[int] | None = None,
+    ) -> list[KVCacheBlock]:
         """Get new blocks from the free block pool.
 
         Note that we do not check block cache in this function.
 
         Args:
             num_blocks: The number of blocks to allocate.
+            protected_block_ids: Cached block IDs to avoid evicting when
+                selecting free blocks. Protection is best-effort.
 
         Returns:
             A list of new block.
@@ -331,7 +337,24 @@ class BlockPool:
         if num_blocks > self.get_num_free_blocks():
             raise ValueError(f"Cannot get {num_blocks} free blocks from the pool")
 
-        ret: list[KVCacheBlock] = self.free_block_queue.popleft_n(num_blocks)
+        if not protected_block_ids:
+            ret: list[KVCacheBlock] = self.free_block_queue.popleft_n(num_blocks)
+        else:
+            ret = []
+            deferred: list[KVCacheBlock] = []
+            while len(ret) < num_blocks:
+                block = self.free_block_queue.popleft()
+                if (
+                    block.block_id in protected_block_ids
+                    and block.ref_cnt == 0
+                    and block.block_hash is not None
+                ):
+                    deferred.append(block)
+                    continue
+                ret.append(block)
+
+            if deferred:
+                self.free_block_queue.append_n(deferred)
 
         # In order to only iterate the list once, we duplicated code a bit
         if self.enable_caching:

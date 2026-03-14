@@ -62,6 +62,22 @@ class CacheConfig:
     sliding_window: int | None = None
     """Sliding window size for the KV cache. This is primarily set in
     `ModelConfig` and that value should be manually duplicated here."""
+    streamingllm_enable: bool = False
+    """Whether to enable StreamingLLM sink+local-window KV policy."""
+    streamingllm_sink_size: int | None = None
+    """Number of sink tokens to keep at the sequence beginning."""
+    streamingllm_local_window_size: int | None = None
+    """Number of recent tokens to keep in the local attention window."""
+    h2o_enable: bool = False
+    """Whether to enable H2O heavy-hitter KV retention policy."""
+    h2o_sink_size: int | None = None
+    """Number of sink tokens to keep at the sequence beginning for H2O."""
+    h2o_local_window_size: int | None = None
+    """Number of recent tokens to keep in local window for H2O."""
+    h2o_heavy_hitter_ratio: float = Field(default=0.2, ge=0, le=1)
+    """Ratio of middle candidate blocks retained as heavy hitters."""
+    h2o_min_heavy_hitter_blocks: int = Field(default=1, ge=0)
+    """Minimum number of heavy-hitter blocks to retain each step."""
     enable_prefix_caching: bool = True
     """Whether to enable prefix caching."""
     prefix_caching_hash_algo: PrefixCachingHashAlgo = "sha256"
@@ -167,6 +183,14 @@ class CacheConfig:
             "num_gpu_blocks_override",
             "enable_prefix_caching",
             "prefix_caching_hash_algo",
+            "streamingllm_enable",
+            "streamingllm_sink_size",
+            "streamingllm_local_window_size",
+            "h2o_enable",
+            "h2o_sink_size",
+            "h2o_local_window_size",
+            "h2o_heavy_hitter_ratio",
+            "h2o_min_heavy_hitter_blocks",
             "cpu_kvcache_space_bytes",
             "mamba_page_size_padded",
             "user_specified_block_size",
@@ -215,3 +239,42 @@ class CacheConfig:
                 "scaling factor."
             )
         return cache_dtype
+
+    @model_validator(mode="after")
+    def _validate_streamingllm(self) -> "CacheConfig":
+        if not self.streamingllm_enable:
+            return self
+
+        if self.h2o_enable:
+            raise ValueError("StreamingLLM and H2O cannot be enabled together.")
+
+        if self.streamingllm_sink_size is None or self.streamingllm_sink_size <= 0:
+            raise ValueError(
+                "streamingllm_sink_size must be > 0 when StreamingLLM is enabled."
+            )
+        if (
+            self.streamingllm_local_window_size is None
+            or self.streamingllm_local_window_size <= 0
+        ):
+            raise ValueError(
+                "streamingllm_local_window_size must be set to a positive value "
+                "when StreamingLLM is enabled."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_h2o(self) -> "CacheConfig":
+        if not self.h2o_enable:
+            return self
+
+        if self.streamingllm_enable:
+            raise ValueError("H2O and StreamingLLM cannot be enabled together.")
+
+        if self.h2o_sink_size is None or self.h2o_sink_size <= 0:
+            raise ValueError("h2o_sink_size must be > 0 when H2O is enabled.")
+        if self.h2o_local_window_size is None or self.h2o_local_window_size <= 0:
+            raise ValueError(
+                "h2o_local_window_size must be set to a positive value when H2O "
+                "is enabled."
+            )
+        return self

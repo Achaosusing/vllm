@@ -583,6 +583,16 @@ class EngineArgs:
     mamba_ssm_cache_dtype: MambaDType = CacheConfig.mamba_ssm_cache_dtype
     mamba_block_size: int | None = get_field(CacheConfig, "mamba_block_size")
     mamba_cache_mode: MambaCacheMode = CacheConfig.mamba_cache_mode
+    streamingllm_enable: bool = CacheConfig.streamingllm_enable
+    streamingllm_sink_size: int | None = CacheConfig.streamingllm_sink_size
+    streamingllm_local_window_size: int | None = (
+        CacheConfig.streamingllm_local_window_size
+    )
+    h2o_enable: bool = CacheConfig.h2o_enable
+    h2o_sink_size: int | None = CacheConfig.h2o_sink_size
+    h2o_local_window_size: int | None = CacheConfig.h2o_local_window_size
+    h2o_heavy_hitter_ratio: float = CacheConfig.h2o_heavy_hitter_ratio
+    h2o_min_heavy_hitter_blocks: int = CacheConfig.h2o_min_heavy_hitter_blocks
 
     additional_config: dict[str, Any] = get_field(VllmConfig, "additional_config")
 
@@ -996,6 +1006,28 @@ class EngineArgs:
         )
         cache_group.add_argument(
             "--kv-offloading-backend", **cache_kwargs["kv_offloading_backend"]
+        )
+        cache_group.add_argument(
+            "--streamingllm-enable", **cache_kwargs["streamingllm_enable"]
+        )
+        cache_group.add_argument(
+            "--streamingllm-sink-size", **cache_kwargs["streamingllm_sink_size"]
+        )
+        cache_group.add_argument(
+            "--streamingllm-local-window-size",
+            **cache_kwargs["streamingllm_local_window_size"],
+        )
+        cache_group.add_argument("--h2o-enable", **cache_kwargs["h2o_enable"])
+        cache_group.add_argument("--h2o-sink-size", **cache_kwargs["h2o_sink_size"])
+        cache_group.add_argument(
+            "--h2o-local-window-size", **cache_kwargs["h2o_local_window_size"]
+        )
+        cache_group.add_argument(
+            "--h2o-heavy-hitter-ratio", **cache_kwargs["h2o_heavy_hitter_ratio"]
+        )
+        cache_group.add_argument(
+            "--h2o-min-heavy-hitter-blocks",
+            **cache_kwargs["h2o_min_heavy_hitter_blocks"],
         )
 
         # Model weight offload related configs
@@ -1537,6 +1569,14 @@ class EngineArgs:
             mamba_cache_mode=self.mamba_cache_mode,
             kv_offloading_size=self.kv_offloading_size,
             kv_offloading_backend=self.kv_offloading_backend,
+            streamingllm_enable=self.streamingllm_enable,
+            streamingllm_sink_size=self.streamingllm_sink_size,
+            streamingllm_local_window_size=self.streamingllm_local_window_size,
+            h2o_enable=self.h2o_enable,
+            h2o_sink_size=self.h2o_sink_size,
+            h2o_local_window_size=self.h2o_local_window_size,
+            h2o_heavy_hitter_ratio=self.h2o_heavy_hitter_ratio,
+            h2o_min_heavy_hitter_blocks=self.h2o_min_heavy_hitter_blocks,
         )
 
         ray_runtime_env = None

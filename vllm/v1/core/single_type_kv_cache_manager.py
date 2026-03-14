@@ -16,6 +16,7 @@ from vllm.v1.kv_cache_interface import (
     ChunkedLocalAttentionSpec,
     CrossAttentionSpec,
     FullAttentionSpec,
+    H2OFullAttentionSpec,
     KVCacheSpec,
     MambaSpec,
     MLAAttentionSpec,
@@ -206,7 +207,8 @@ class SingleTypeKVCacheManager(ABC):
         if num_external_computed_tokens > 0:
             # Allocate new blocks for external computed tokens.
             allocated_blocks = self.block_pool.get_new_blocks(
-                cdiv(num_total_computed_tokens, self.block_size) - len(req_blocks)
+                cdiv(num_total_computed_tokens, self.block_size) - len(req_blocks),
+                protected_block_ids=self.get_protected_block_ids(request_id),
             )
             req_blocks.extend(allocated_blocks)
             if type(self.kv_cache_spec) is FullAttentionSpec:
@@ -235,7 +237,10 @@ class SingleTypeKVCacheManager(ABC):
         if num_new_blocks <= 0:
             return []
         else:
-            new_blocks = self.block_pool.get_new_blocks(num_new_blocks)
+            new_blocks = self.block_pool.get_new_blocks(
+                num_new_blocks,
+                protected_block_ids=self.get_protected_block_ids(request_id),
+            )
             req_blocks.extend(new_blocks)
             if type(self.kv_cache_spec) is FullAttentionSpec:
                 self.new_block_ids.extend(b.block_id for b in new_blocks)
@@ -413,6 +418,15 @@ class SingleTypeKVCacheManager(ABC):
 
     def new_step_starts(self) -> None:
         # do nothing by default
+        return None
+
+    def update_h2o_heavy_hitter_blocks(
+        self, request_id: str, block_ids: list[int]
+    ) -> None:
+        # no-op for non-H2O managers.
+        return None
+
+    def get_protected_block_ids(self, request_id: str) -> set[int] | None:
         return None
 
 
@@ -1101,9 +1115,148 @@ class SinkFullAttentionManager(FullAttentionManager):
             pcp_world_size,
         )
         sink_len = kv_cache_spec.sink_len
-        assert sink_len is not None and sink_len > 0 and sink_len % self.block_size == 0
-        num_sink_block = sink_len // self.block_size
-        self.sink_blocks = self.block_pool.free_block_queue.popleft_n(num_sink_block)
+        assert sink_len is not None and sink_len > 0
+        self.sink_len = sink_len
+        self.local_window = kv_cache_spec.local_window
+        self.use_static_sinks = kv_cache_spec.use_static_sinks
+
+        if self.use_static_sinks:
+            spec_block_size = kv_cache_spec.block_size
+            assert sink_len % spec_block_size == 0
+            num_sink_block = sink_len // spec_block_size
+            self.sink_blocks = self.block_pool.free_block_queue.popleft_n(num_sink_block)
+        else:
+            self.sink_blocks = []
+
+    def get_num_skipped_tokens(self, num_computed_tokens: int) -> int:
+        if self.local_window is None:
+            return 0
+
+        if self.use_static_sinks:
+            # Static sinks are kept out-of-band in dedicated sink blocks.
+            keep_tokens = self.local_window - 1
+        else:
+            # Keep the sink prefix and the recent local window.
+            keep_tokens = self.sink_len + self.local_window - 1
+
+        return max(0, num_computed_tokens - keep_tokens)
+
+
+class H2OFullAttentionManager(SinkFullAttentionManager):
+    def __init__(
+        self,
+        kv_cache_spec: H2OFullAttentionSpec,
+        block_pool: BlockPool,
+        enable_caching: bool,
+        kv_cache_group_id: int,
+        dcp_world_size: int = 1,
+        pcp_world_size: int = 1,
+    ):
+        super().__init__(
+            kv_cache_spec=kv_cache_spec,
+            block_pool=block_pool,
+            enable_caching=enable_caching,
+            kv_cache_group_id=kv_cache_group_id,
+            dcp_world_size=dcp_world_size,
+            pcp_world_size=pcp_world_size,
+        )
+        self.heavy_hitter_ratio = kv_cache_spec.heavy_hitter_ratio
+        self.min_heavy_hitter_blocks = kv_cache_spec.min_heavy_hitter_blocks
+        self._req_h2o_heavy_hitter_blocks: dict[str, list[int]] = {}
+
+    def update_h2o_heavy_hitter_blocks(
+        self, request_id: str, block_ids: list[int]
+    ) -> None:
+        self._req_h2o_heavy_hitter_blocks[request_id] = block_ids
+
+    def get_protected_block_ids(self, request_id: str) -> set[int] | None:
+        block_ids = self._req_h2o_heavy_hitter_blocks.get(request_id)
+        if not block_ids:
+            return None
+        return set(block_ids)
+
+    def free(self, request_id: str) -> None:
+        self._req_h2o_heavy_hitter_blocks.pop(request_id, None)
+        super().free(request_id)
+
+    def remove_skipped_blocks(
+        self, request_id: str, total_computed_tokens: int
+    ) -> None:
+        if self.local_window is None:
+            return
+
+        blocks = self.req_to_blocks[request_id]
+        num_total_blocks = min(cdiv(total_computed_tokens, self.block_size), len(blocks))
+        if num_total_blocks <= 0:
+            return
+
+        num_sink_blocks = self.sink_len // self.block_size
+        local_keep_tokens = max(self.local_window - 1, 0)
+        num_local_blocks = cdiv(local_keep_tokens, self.block_size)
+
+        sink_end = min(num_sink_blocks, num_total_blocks)
+        tail_start = max(0, num_total_blocks - num_local_blocks)
+        candidate_start = min(sink_end, tail_start)
+        candidate_end = max(sink_end, tail_start)
+
+        keep_indices = set(range(0, sink_end))
+        keep_indices.update(range(tail_start, num_total_blocks))
+
+        candidates = [
+            i
+            for i in range(candidate_start, candidate_end)
+            if blocks[i] is not self._null_block
+        ]
+        if candidates:
+            k = max(
+                self.min_heavy_hitter_blocks,
+                int(self.heavy_hitter_ratio * len(candidates)),
+            )
+            k = min(k, len(candidates))
+
+            heavy_block_id_order = self._req_h2o_heavy_hitter_blocks.get(request_id, [])
+            heavy_index_order: list[int] = []
+            seen: set[int] = set()
+            block_id_to_index = {
+                blk.block_id: idx
+                for idx, blk in enumerate(blocks[:num_total_blocks])
+                if blk is not self._null_block
+            }
+            for block_id in heavy_block_id_order:
+                idx = block_id_to_index.get(block_id)
+                if idx is None:
+                    continue
+                if idx < candidate_start or idx >= candidate_end:
+                    continue
+                if idx in seen:
+                    continue
+                seen.add(idx)
+                heavy_index_order.append(idx)
+                if len(heavy_index_order) >= k:
+                    break
+
+            if len(heavy_index_order) < k:
+                for idx in reversed(candidates):
+                    if idx in seen:
+                        continue
+                    seen.add(idx)
+                    heavy_index_order.append(idx)
+                    if len(heavy_index_order) >= k:
+                        break
+
+            keep_indices.update(heavy_index_order)
+
+        removed_blocks: list[KVCacheBlock] = []
+        for idx in range(num_total_blocks):
+            if idx in keep_indices:
+                continue
+            blk = blocks[idx]
+            if blk == self._null_block:
+                continue
+            blocks[idx] = self._null_block
+            removed_blocks.append(blk)
+
+        self.block_pool.free_blocks(removed_blocks)
 
 
 spec_manager_map: dict[type[KVCacheSpec], type[SingleTypeKVCacheManager]] = {
@@ -1114,6 +1267,7 @@ spec_manager_map: dict[type[KVCacheSpec], type[SingleTypeKVCacheManager]] = {
     MambaSpec: MambaManager,
     CrossAttentionSpec: CrossAttentionManager,
     SinkFullAttentionSpec: SinkFullAttentionManager,
+    H2OFullAttentionSpec: H2OFullAttentionManager,
 }
 
 

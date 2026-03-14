@@ -119,6 +119,7 @@ class WhisperModelState(ModelState):
         max_query_len = input_batch.num_scheduled_tokens.max().item()
         attn_metadata = build_attn_metadata(
             attn_groups=attn_groups,
+            req_ids=input_batch.req_ids,
             num_reqs=num_reqs,
             num_tokens=num_tokens,
             query_start_loc_gpu=input_batch.query_start_loc,

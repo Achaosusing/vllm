@@ -511,3 +511,8 @@ class KVCacheManager:
     def new_step_starts(self) -> None:
         """Called when a new step is started."""
         self.coordinator.new_step_starts()
+
+    def update_h2o_heavy_hitter_blocks(
+        self, request_id: str, block_ids: list[int]
+    ) -> None:
+        self.coordinator.update_h2o_heavy_hitter_blocks(request_id, block_ids)

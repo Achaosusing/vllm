@@ -323,6 +323,8 @@ class CrossAttentionSpec(AttentionSpec):
 @dataclass(frozen=True)
 class SinkFullAttentionSpec(FullAttentionSpec):
     sink_len: int | None = None
+    local_window: int | None = None
+    use_static_sinks: bool = False
 
     @classmethod
     def merge(cls, specs: list[Self]) -> Self:
@@ -351,10 +353,26 @@ class SinkFullAttentionSpec(FullAttentionSpec):
             head_size=specs[0].head_size,
             head_size_v=specs[0].head_size_v,
             sink_len=specs[0].sink_len,
+            local_window=specs[0].local_window,
+            use_static_sinks=specs[0].use_static_sinks,
             dtype=specs[0].dtype,
             page_size_padded=specs[0].page_size_padded,
             sliding_window=cls.merge_window_sizes(sliding_window),
             attention_chunk_size=cls.merge_window_sizes(attention_chunk_size),
+        )
+        assert all(spec.sink_len == merged_spec.sink_len for spec in specs), (
+            "All attention layers in the same KV cache group must have the "
+            "same sink length."
+        )
+        assert all(spec.local_window == merged_spec.local_window for spec in specs), (
+            "All attention layers in the same KV cache group must have the "
+            "same local window."
+        )
+        assert all(
+            spec.use_static_sinks == merged_spec.use_static_sinks for spec in specs
+        ), (
+            "All attention layers in the same KV cache group must agree on "
+            "use_static_sinks."
         )
         for spec in specs:
             for f in fields(AttentionSpec):
@@ -369,6 +387,44 @@ class SinkFullAttentionSpec(FullAttentionSpec):
             "layers is not supported."
         )
         return merged_spec
+
+
+@dataclass(frozen=True)
+class H2OFullAttentionSpec(SinkFullAttentionSpec):
+    heavy_hitter_ratio: float = 0.2
+    min_heavy_hitter_blocks: int = 1
+
+    @classmethod
+    def merge(cls, specs: list[Self]) -> Self:
+        merged_sink = SinkFullAttentionSpec.merge(specs)
+        assert all(
+            spec.heavy_hitter_ratio == specs[0].heavy_hitter_ratio for spec in specs
+        ), (
+            "All attention layers in the same KV cache group must have the same "
+            "heavy_hitter_ratio."
+        )
+        assert all(
+            spec.min_heavy_hitter_blocks == specs[0].min_heavy_hitter_blocks
+            for spec in specs
+        ), (
+            "All attention layers in the same KV cache group must have the same "
+            "min_heavy_hitter_blocks."
+        )
+        return cls(
+            block_size=merged_sink.block_size,
+            num_kv_heads=merged_sink.num_kv_heads,
+            head_size=merged_sink.head_size,
+            head_size_v=merged_sink.head_size_v,
+            sink_len=merged_sink.sink_len,
+            local_window=merged_sink.local_window,
+            use_static_sinks=merged_sink.use_static_sinks,
+            dtype=merged_sink.dtype,
+            page_size_padded=merged_sink.page_size_padded,
+            sliding_window=merged_sink.sliding_window,
+            attention_chunk_size=merged_sink.attention_chunk_size,
+            heavy_hitter_ratio=specs[0].heavy_hitter_ratio,
+            min_heavy_hitter_blocks=specs[0].min_heavy_hitter_blocks,
+        )
 
 
 @dataclass(frozen=True)

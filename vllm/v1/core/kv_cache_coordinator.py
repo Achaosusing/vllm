@@ -252,6 +252,12 @@ class KVCacheCoordinator(ABC):
         for manager in self.single_type_managers:
             manager.new_step_starts()
 
+    def update_h2o_heavy_hitter_blocks(
+        self, request_id: str, block_ids: list[int]
+    ) -> None:
+        for manager in self.single_type_managers:
+            manager.update_h2o_heavy_hitter_blocks(request_id, block_ids)
+
 
 class KVCacheCoordinatorNoPrefixCache(KVCacheCoordinator):
     """

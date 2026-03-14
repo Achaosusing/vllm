@@ -545,6 +545,70 @@ def split_decodes_and_prefills(
     return (num_decodes, num_prefills, num_decode_tokens, num_prefill_tokens)
 
 
+def populate_h2o_block_scores(
+    common_attn_metadata: CommonAttentionMetadata,
+    block_size: int,
+    decode_req_indices: list[int] | None = None,
+) -> None:
+    """Populate per-request block scores for H2O feedback.
+
+    Notes:
+    - This helper is used in attention backends when kernel-level per-block
+      attention contributions are unavailable.
+    - Scores are recency-weighted on the active paged block table rows and are
+      only used as runtime hints for KV retention.
+    """
+    req_ids = common_attn_metadata.req_ids
+    if req_ids is None or len(req_ids) == 0:
+        return
+
+    seq_lens_cpu = common_attn_metadata.seq_lens_cpu
+    query_start_loc_cpu = common_attn_metadata.query_start_loc_cpu
+    query_lens_cpu = query_start_loc_cpu[1:] - query_start_loc_cpu[:-1]
+
+    if decode_req_indices is None:
+        decode_req_indices = []
+        for req_idx in range(common_attn_metadata.num_reqs):
+            # Decode-like requests have existing context before the current query.
+            if int(seq_lens_cpu[req_idx]) > int(query_lens_cpu[req_idx]):
+                decode_req_indices.append(req_idx)
+
+    if not decode_req_indices:
+        return
+
+    # Move once to CPU to avoid repeated implicit H2D sync during row extraction.
+    block_table_cpu = common_attn_metadata.block_table_tensor.cpu()
+    h2o_scores: dict[str, dict[int, float]] = {}
+
+    for req_idx in decode_req_indices:
+        if req_idx < 0 or req_idx >= common_attn_metadata.num_reqs:
+            continue
+
+        req_id = req_ids[req_idx]
+        seq_len = int(seq_lens_cpu[req_idx])
+        if seq_len <= 0:
+            continue
+
+        num_blocks = cdiv(seq_len, block_size)
+        if num_blocks <= 0:
+            continue
+
+        row = block_table_cpu[req_idx, :num_blocks].tolist()
+        block_ids = [int(block_id) for block_id in row if int(block_id) > 0]
+        if not block_ids:
+            continue
+
+        # Recency-biased scores: newer blocks get larger scores.
+        scores: dict[int, float] = {}
+        for rank, block_id in enumerate(reversed(block_ids)):
+            scores[block_id] = 1.0 / float(rank + 1)
+
+        h2o_scores[req_id] = scores
+
+    if h2o_scores:
+        common_attn_metadata.h2o_block_scores = h2o_scores
+
+
 def split_prefill_chunks(
     seq_lens_cpu: torch.Tensor, workspace_size: int, request_offset: int = 0
 ) -> list[tuple[int, int]]:

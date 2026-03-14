@@ -25,6 +25,7 @@ from vllm.model_executor.layers.quantization.input_quant_fp8 import QuantFP8
 from vllm.model_executor.layers.quantization.kv_cache import BaseKVCacheMethod
 from vllm.model_executor.layers.quantization.utils.quant_utils import GroupShape
 from vllm.platforms import current_platform
+from vllm.utils.math_utils import cdiv
 from vllm.utils.torch_utils import (
     direct_register_custom_op,
     kv_cache_dtype_str_to_dtype,
@@ -37,7 +38,9 @@ from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from vllm.v1.attention.selector import get_attn_backend
 from vllm.v1.kv_cache_interface import (
     FullAttentionSpec,
+    H2OFullAttentionSpec,
     KVCacheSpec,
+    SinkFullAttentionSpec,
     SlidingWindowSpec,
 )
 
@@ -516,8 +519,77 @@ class Attention(nn.Module, AttentionLayerBase):
     def get_kv_cache_spec(self, vllm_config: VllmConfig) -> KVCacheSpec:
         # Block size may get updated after model loading, refresh it
         block_size = vllm_config.cache_config.block_size
+        cache_config = vllm_config.cache_config
         # Should not be called for enc-dec or encoder-only attention.
         assert self.attn_type == AttentionType.DECODER
+
+        if cache_config.streamingllm_enable:
+            if self.sliding_window is not None:
+                raise ValueError(
+                    "StreamingLLM does not support combining with model sliding "
+                    "window attention."
+                )
+
+            local_window = cache_config.streamingllm_local_window_size
+            sink_size = cache_config.streamingllm_sink_size
+            assert local_window is not None and local_window > 0
+            assert sink_size is not None and sink_size > 0
+
+            sink_len = cdiv(sink_size, block_size) * block_size
+            if sink_len != sink_size:
+                logger.warning(
+                    "streamingllm_sink_size=%d is rounded up to sink_len=%d to "
+                    "match block_size=%d",
+                    sink_size,
+                    sink_len,
+                    block_size,
+                )
+
+            return SinkFullAttentionSpec(
+                block_size=block_size,
+                num_kv_heads=self.num_kv_heads,
+                head_size=self.head_size,
+                head_size_v=self.head_size_v,
+                dtype=self.kv_cache_torch_dtype,
+                sink_len=sink_len,
+                local_window=local_window,
+                use_static_sinks=False,
+            )
+
+        if cache_config.h2o_enable:
+            if self.sliding_window is not None:
+                raise ValueError(
+                    "H2O does not support combining with model sliding window "
+                    "attention."
+                )
+
+            local_window = cache_config.h2o_local_window_size
+            sink_size = cache_config.h2o_sink_size
+            assert local_window is not None and local_window > 0
+            assert sink_size is not None and sink_size > 0
+
+            sink_len = cdiv(sink_size, block_size) * block_size
+            if sink_len != sink_size:
+                logger.warning(
+                    "h2o_sink_size=%d is rounded up to sink_len=%d to match "
+                    "block_size=%d",
+                    sink_size,
+                    sink_len,
+                    block_size,
+                )
+
+            return H2OFullAttentionSpec(
+                block_size=block_size,
+                num_kv_heads=self.num_kv_heads,
+                head_size=self.head_size,
+                head_size_v=self.head_size_v,
+                dtype=self.kv_cache_torch_dtype,
+                sink_len=sink_len,
+                local_window=local_window,
+                heavy_hitter_ratio=cache_config.h2o_heavy_hitter_ratio,
+                min_heavy_hitter_blocks=cache_config.h2o_min_heavy_hitter_blocks,
+            )
+
         if self.sliding_window is not None:
             assert not vllm_config.model_config.use_mla, (
                 "MLA is not supported for slidingwindow"

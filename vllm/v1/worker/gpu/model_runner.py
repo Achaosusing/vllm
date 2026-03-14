@@ -1107,6 +1107,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             self.req_states.num_computed_prefill_tokens,
         )
 
+        h2o_heavy_hitter_blocks = self._collect_h2o_heavy_hitter_blocks(
+            attn_metadata, input_batch.req_ids
+        )
+
         # Prepare the model runner output.
         model_runner_output = ModelRunnerOutput(
             req_ids=input_batch.req_ids,
@@ -1116,6 +1120,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             sampled_token_ids=None,  # type: ignore
             prompt_logprobs_dict=prompt_logprobs_dict,  # type: ignore[arg-type]
             kv_connector_output=kv_connector_output,
+            h2o_heavy_hitter_blocks=h2o_heavy_hitter_blocks,
         )
         async_output = AsyncOutput(
             model_runner_output=model_runner_output,
@@ -1215,6 +1220,69 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         np.minimum(
             computed_prefill, self.req_states.prefill_len.np, out=computed_prefill
         )
+
+    def _collect_h2o_heavy_hitter_blocks(
+        self,
+        attn_metadata: dict[str, Any] | None,
+        req_ids: list[str],
+    ) -> dict[str, list[int]] | None:
+        if not attn_metadata:
+            return None
+
+        req_to_scores: dict[str, dict[int, float]] = {req_id: {} for req_id in req_ids}
+        found_scores = False
+
+        for metadata in attn_metadata.values():
+            common = getattr(metadata, "common_attn_metadata", None)
+            if common is None:
+                continue
+            h2o_scores = getattr(common, "h2o_block_scores", None)
+            if not h2o_scores:
+                continue
+            found_scores = True
+            for req_id, block_scores in h2o_scores.items():
+                if req_id not in req_to_scores:
+                    req_to_scores[req_id] = {}
+                acc = req_to_scores[req_id]
+                for block_id, score in block_scores.items():
+                    acc[block_id] = acc.get(block_id, 0.0) + float(score)
+
+        if not found_scores:
+            if not self.cache_config.h2o_enable:
+                return None
+            return self._fallback_h2o_blocks_from_metadata(attn_metadata, req_ids)
+
+        req_to_sorted_blocks: dict[str, list[int]] = {}
+        for req_id, score_map in req_to_scores.items():
+            req_to_sorted_blocks[req_id] = [
+                block_id
+                for block_id, _ in sorted(
+                    score_map.items(), key=lambda item: item[1], reverse=True
+                )
+            ]
+        return req_to_sorted_blocks
+
+    def _fallback_h2o_blocks_from_metadata(
+        self,
+        attn_metadata: dict[str, Any],
+        req_ids: list[str],
+    ) -> dict[str, list[int]] | None:
+        # Best-effort fallback when backend-level H2O scores are unavailable.
+        # We derive a stable ordering from block tables and favor recency.
+        for metadata in attn_metadata.values():
+            common = getattr(metadata, "common_attn_metadata", None)
+            if common is None or common.block_table_tensor is None:
+                continue
+            block_table = common.block_table_tensor
+            req_to_blocks: dict[str, list[int]] = {}
+            for req_idx, req_id in enumerate(req_ids):
+                row = block_table[req_idx].tolist()
+                # 0 is padding/invalid block id in block tables.
+                row = [int(block_id) for block_id in row if int(block_id) > 0]
+                # Prefer recent blocks first as a fallback ranking.
+                req_to_blocks[req_id] = list(reversed(row))
+            return req_to_blocks
+        return None
 
 
 class ExecuteModelState(NamedTuple):

@@ -250,6 +250,9 @@ class ModelRunnerOutput:
     # req_id -> num_nans_in_logits
     num_nans_in_logits: dict[str, int] | None = None
 
+    # req_id -> block_ids sorted by heavy-hitter score descending.
+    h2o_heavy_hitter_blocks: dict[str, list[int]] | None = None
+
     # information related to cudagraph execution
     cudagraph_stats: CUDAGraphStat | None = None
 

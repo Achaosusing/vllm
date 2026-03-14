@@ -271,6 +271,9 @@ def _compute_slot_mappings_kernel(
             slot_ids = block_numbers * block_size + local_offsets
             slot_ids = tl.where(is_local, slot_ids, PAD_ID)
 
+        # Null/invalid block IDs should not participate in attention reads.
+        slot_ids = tl.where(block_numbers <= 0, PAD_ID, slot_ids)
+
         tl.store(slot_mapping_ptr + offset, slot_ids, mask=offset < end_idx)
 
 

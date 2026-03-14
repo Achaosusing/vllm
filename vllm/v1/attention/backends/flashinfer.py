@@ -61,6 +61,7 @@ from vllm.v1.attention.backends.utils import (
     get_kv_cache_layout,
     get_per_layer_parameters,
     infer_global_hyperparameters,
+    populate_h2o_block_scores,
     split_decodes_and_prefills,
 )
 from vllm.v1.attention.ops.common import cp_lse_ag_out_rs
@@ -836,6 +837,13 @@ class FlashInferMetadataBuilder(AttentionMetadataBuilder[FlashInferMetadata]):
                 require_uniform=True,
             )
         )
+
+        if self.cache_config.h2o_enable and num_decodes > 0:
+            populate_h2o_block_scores(
+                common_attn_metadata=common_attn_metadata,
+                block_size=self.page_size,
+                decode_req_indices=list(range(num_decodes)),
+            )
 
         page_size = self.page_size
         max_seq_len = common_attn_metadata.max_seq_len

@@ -217,6 +217,7 @@ class StaticSinkAttention(Attention, CustomOp):
             head_size=self.head_size,
             head_size_v=self.head_size_v,
             sink_len=self.sink_len,
+            use_static_sinks=True,
             dtype=self.kv_cache_torch_dtype,
         )
 

@@ -170,6 +170,7 @@ def build_slot_mappings_by_layer(
 
 def build_attn_metadata(
     attn_groups: list[list[AttentionGroup]],
+    req_ids: list[str],
     num_reqs: int,
     num_tokens: int,
     query_start_loc_gpu: torch.Tensor,
@@ -203,6 +204,7 @@ def build_attn_metadata(
             max_query_len=max_query_len,
             block_table_tensor=block_table,
             slot_mapping=slot_mapping,
+            req_ids=req_ids[:num_reqs],
             causal=True,
             dcp_local_seq_lens=dcp_local_seq_lens,
         )

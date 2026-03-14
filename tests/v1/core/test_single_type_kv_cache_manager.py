@@ -14,9 +14,14 @@ from vllm.v1.core.kv_cache_utils import (
 )
 from vllm.v1.core.single_type_kv_cache_manager import (
     ChunkedLocalAttentionManager,
+    H2OFullAttentionManager,
     SlidingWindowManager,
 )
-from vllm.v1.kv_cache_interface import ChunkedLocalAttentionSpec, SlidingWindowSpec
+from vllm.v1.kv_cache_interface import (
+    ChunkedLocalAttentionSpec,
+    H2OFullAttentionSpec,
+    SlidingWindowSpec,
+)
 
 pytestmark = pytest.mark.cpu_test
 
@@ -35,6 +40,15 @@ def get_chunked_local_attention_manager(
 ):
     return ChunkedLocalAttentionManager(
         chunked_local_attention_spec,
+        block_pool=block_pool,
+        enable_caching=enable_caching,
+        kv_cache_group_id=0,
+    )
+
+
+def get_h2o_full_attention_manager(h2o_spec, block_pool, enable_caching=True):
+    return H2OFullAttentionManager(
+        h2o_spec,
         block_pool=block_pool,
         enable_caching=enable_caching,
         kv_cache_group_id=0,
@@ -429,3 +443,75 @@ def test_chunked_local_attention_get_num_blocks_to_allocate():
         )
         == 15
     )
+
+
+def test_h2o_remove_skipped_blocks_prefers_heavy_hitters():
+    h2o_spec = H2OFullAttentionSpec(
+        block_size=2,
+        num_kv_heads=1,
+        head_size=1,
+        dtype=torch.float32,
+        sink_len=4,
+        local_window=4,
+        heavy_hitter_ratio=0.5,
+        min_heavy_hitter_blocks=1,
+    )
+
+    block_pool = BlockPool(num_gpu_blocks=2000, enable_caching=True, hash_block_size=2)
+    manager = get_h2o_full_attention_manager(h2o_spec, block_pool)
+
+    null_block_id = block_pool.null_block.block_id
+
+    def id_to_block_table(ids) -> list[KVCacheBlock]:
+        return [
+            KVCacheBlock(id_) if id_ != null_block_id else block_pool.null_block
+            for id_ in ids
+        ]
+
+    def assert_block_id(block_table: list[KVCacheBlock], ids: list[int]):
+        for block, id_ in zip(block_table, ids):
+            if id_ == null_block_id:
+                assert block == block_pool.null_block
+            else:
+                assert block.block_id == id_
+
+    # 7 full blocks (2 tokens per block).
+    # sink keeps first 2 blocks, local keeps last 2 blocks.
+    # middle candidates are blocks [2, 3, 4].
+    original_block_ids = [1000, 1001, 1002, 1003, 1004, 1005, 1006]
+    block_table = id_to_block_table(original_block_ids)
+    manager.req_to_blocks["test"] = block_table
+
+    # Pick one heavy-hitter from the middle range.
+    manager.update_h2o_heavy_hitter_blocks("test", [1003, 1002])
+    manager.remove_skipped_blocks("test", 14)
+
+    # Keep sink [1000,1001], local [1005,1006], and one heavy [1003].
+    assert_block_id(
+        block_table,
+        [1000, 1001, null_block_id, 1003, null_block_id, 1005, 1006],
+    )
+
+
+def test_h2o_get_protected_block_ids_and_free():
+    h2o_spec = H2OFullAttentionSpec(
+        block_size=2,
+        num_kv_heads=1,
+        head_size=1,
+        dtype=torch.float32,
+        sink_len=2,
+        local_window=4,
+        heavy_hitter_ratio=0.5,
+        min_heavy_hitter_blocks=1,
+    )
+
+    block_pool = BlockPool(num_gpu_blocks=32, enable_caching=True, hash_block_size=2)
+    manager = get_h2o_full_attention_manager(h2o_spec, block_pool)
+
+    assert manager.get_protected_block_ids("req") is None
+    manager.update_h2o_heavy_hitter_blocks("req", [3, 4, 4])
+    assert manager.get_protected_block_ids("req") == {3, 4}
+
+    manager.req_to_blocks["req"] = []
+    manager.free("req")
+    assert manager.get_protected_block_ids("req") is None

@@ -344,6 +344,13 @@ class CommonAttentionMetadata:
     block_table_tensor: torch.Tensor
     slot_mapping: torch.Tensor
 
+    # Optional per-request IDs for routing runtime feedback.
+    req_ids: list[str] | None = None
+
+    # Optional per-request per-block importance scores reported by backend.
+    # Mapping: req_id -> {block_id: score}.
+    h2o_block_scores: dict[str, dict[int, float]] | None = None
+
     causal: bool = True
 
     # Needed by FastPrefillAttentionBuilder
@@ -432,6 +439,8 @@ class CommonAttentionMetadata:
             max_seq_len=self.max_seq_len,
             block_table_tensor=self.block_table_tensor[:num_actual_reqs],
             slot_mapping=self.slot_mapping[:num_actual_tokens],
+            req_ids=self.req_ids[:num_actual_reqs] if self.req_ids is not None else None,
+            h2o_block_scores=self.h2o_block_scores,
             causal=self.causal,
             logits_indices_padded=self.logits_indices_padded,
             num_logits_indices=self.num_logits_indices,

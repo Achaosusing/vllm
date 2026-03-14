@@ -1285,6 +1285,13 @@ class Scheduler(SchedulerInterface):
         num_nans_in_logits = model_runner_output.num_nans_in_logits
         kv_connector_output = model_runner_output.kv_connector_output
         cudagraph_stats = model_runner_output.cudagraph_stats
+        h2o_heavy_hitter_blocks = model_runner_output.h2o_heavy_hitter_blocks
+
+        if h2o_heavy_hitter_blocks:
+            for req_id, block_ids in h2o_heavy_hitter_blocks.items():
+                if req := self.requests.get(req_id):
+                    req.h2o_heavy_hitter_block_ids = block_ids
+                self.kv_cache_manager.update_h2o_heavy_hitter_blocks(req_id, block_ids)
 
         perf_stats: PerfStats | None = None
         if self.perf_metrics and self.perf_metrics.is_enabled():

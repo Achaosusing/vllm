@@ -55,6 +55,7 @@ from vllm.v1.attention.backend import (
 from vllm.v1.attention.backends.utils import (
     get_dcp_local_seq_lens,
     get_kv_cache_layout,
+    populate_h2o_block_scores,
 )
 from vllm.v1.kv_cache_interface import AttentionSpec
 
@@ -365,6 +366,12 @@ class FlashAttentionMetadataBuilder(AttentionMetadataBuilder[FlashAttentionMetad
         block_table_tensor = common_attn_metadata.block_table_tensor
         slot_mapping = common_attn_metadata.slot_mapping
         causal = common_attn_metadata.causal
+
+        if self.cache_config.h2o_enable:
+            populate_h2o_block_scores(
+                common_attn_metadata=common_attn_metadata,
+                block_size=self.block_size,
+            )
 
         # the overhead of the aot schedule is not worth it for spec-decode
         aot_schedule = self.aot_schedule and not fast_build

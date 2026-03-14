@@ -354,6 +354,7 @@ class EagleSpeculator:
             # FIXME(woosuk): This is UNSAFE!!
             attn_metadata_updated = build_attn_metadata(
                 attn_groups=self.attn_groups,
+                req_ids=req_ids,
                 num_reqs=num_reqs_padded,
                 num_tokens=num_reqs_padded,
                 query_start_loc_gpu=query_start_loc,
